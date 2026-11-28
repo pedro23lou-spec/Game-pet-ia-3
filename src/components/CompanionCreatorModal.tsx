@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, EyeOff, KeyRound, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   InitialTemperament,
   PetAppearance,
   PetGender,
   PetTraits,
 } from '../types/game';
-import { createPetAppearance } from '../services/geminiService';
+import {
+  clearStoredGeminiApiKey,
+  createPetAppearance,
+  getGeminiKeyAvailability,
+  getStoredGeminiApiKey,
+  setStoredGeminiApiKey,
+} from '../services/geminiService';
+import { generateLocalPetAppearance } from '../services/localPetGenerator';
 import {
   GENDER_OPTIONS,
   TEMPERAMENT_OPTIONS,
@@ -71,9 +78,35 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
   const [tagline, setTagline] = useState('Oi! Estou pronto para explorar nossa casa!');
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [hasGeneratedOnce, setHasGeneratedOnce] = useState(false);
+  const [localVariationCount, setLocalVariationCount] = useState(0);
+
+  // Optional Gemini API Key UI state (stored in localStorage for standalone Vercel deployments)
+  const [isKeySectionOpen, setIsKeySectionOpen] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState(() => getStoredGeminiApiKey());
+  const [savedLocalKey, setSavedLocalKey] = useState(() => getStoredGeminiApiKey());
+  const [hasServerKey, setHasServerKey] = useState(false);
+  const [showApiKeyText, setShowApiKeyText] = useState(false);
+  const [keySavedFeedback, setKeySavedFeedback] = useState<string | null>(null);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const currentLocal = getStoredGeminiApiKey();
+    setSavedLocalKey(currentLocal);
+    setApiKeyInput(currentLocal);
+    let cancelled = false;
+    void getGeminiKeyAvailability().then((status) => {
+      if (!cancelled) {
+        setHasServerKey(status.hasServerKey);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -123,21 +156,73 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
   if (!isOpen) return null;
 
   const hasEnoughBattery = socialBattery >= 2;
+  const hasActiveApiKey = savedLocalKey.length > 0 || hasServerKey;
+
+  const handleSaveApiKey = () => {
+    const cleaned = setStoredGeminiApiKey(apiKeyInput);
+    setSavedLocalKey(cleaned);
+    setApiKeyInput(cleaned);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    if (cleaned) {
+      setKeySavedFeedback('Chave salva neste navegador! Ela será usada na criação visual e nas conversas.');
+    } else {
+      setKeySavedFeedback('Chave removida. O modo visual local automático está ativo.');
+    }
+  };
+
+  const handleClearApiKey = () => {
+    clearStoredGeminiApiKey();
+    setSavedLocalKey('');
+    setApiKeyInput('');
+    setErrorMsg(null);
+    setKeySavedFeedback('Chave removida deste navegador.');
+  };
+
+  const applyLocalVisualGeneration = (desc: string, showGuidanceNotice: boolean) => {
+    const nextSeed = localVariationCount;
+    const generated = generateLocalPetAppearance({
+      petName: name.trim() || 'Pipoca',
+      description: desc,
+      gender,
+      initialTemperament,
+      variationSeed: nextSeed,
+    });
+    setLocalVariationCount((prev) => prev + 1);
+    setAppearance(generated.appearance);
+    setTraits(generated.traits);
+    setTagline(generated.tagline);
+    setHasGeneratedOnce(true);
+    setErrorMsg(null);
+    if (showGuidanceNotice) {
+      setNoticeMsg(
+        'Sem chave API configurada: visual gerado instantaneamente pelo modo local automático (sem gastar ⚡). Para gerar com IA e conversar, insira sua Chave API do Gemini no bloco acima.'
+      );
+    }
+  };
 
   const handleGenerate = async (overrideDesc?: string) => {
     const desc = (overrideDesc ?? description).trim();
     if (!desc || isGenerating) return;
 
+    setErrorMsg(null);
+    setNoticeMsg(null);
+
+    // Without any API key configured (e.g. Vercel static build without key), use instant local generator without spending ⚡
+    if (!hasActiveApiKey) {
+      applyLocalVisualGeneration(desc, true);
+      return;
+    }
+
     if (!hasEnoughBattery) {
       const displayPet = name.trim() || 'Seu companheiro';
       setErrorMsg(
-        `${displayPet} precisa de um tempo para descansar a mente 💤. Criar novo visual custa 2 ⚡ (próximo ponto em ${formatBatteryTimer(socialBatteryNextRechargeMs)}).`
+        `${displayPet} precisa de um tempo para descansar a mente 💤. Gerar visual com IA custa 2 ⚡ (próximo ponto em ${formatBatteryTimer(socialBatteryNextRechargeMs)}).`
       );
       return;
     }
 
     setIsGenerating(true);
-    setErrorMsg(null);
 
     const res = await createPetAppearance({
       petName: name.trim() || 'Pipoca',
@@ -152,6 +237,15 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
       setTraits(res.data.traits);
       setTagline(res.data.tagline);
       setHasGeneratedOnce(true);
+    } else if (res.code === 'NO_API_KEY') {
+      // Graceful automatic local fallback if server key was missing/unavailable
+      setHasServerKey(false);
+      applyLocalVisualGeneration(desc, true);
+    } else if (res.code === 'INVALID_API_KEY') {
+      setIsKeySectionOpen(true);
+      setErrorMsg(
+        'A chave API do Gemini informada parece inválida ou sem permissão. Confira no campo "Configurar Chave API do Gemini" acima.'
+      );
     } else {
       setErrorMsg(res.error);
     }
@@ -189,7 +283,7 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
           <div className="flex items-center gap-2 ml-auto">
             <span
               className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold tabular-nums whitespace-nowrap ${
-                hasEnoughBattery
+                hasEnoughBattery || !hasActiveApiKey
                   ? 'bg-white border-[#DFD5C5] text-[#2B2520]'
                   : 'bg-rose-50 border-rose-200 text-rose-800'
               }`}
@@ -357,8 +451,104 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
               </div>
             </div>
 
+            {/* Discrete Expandable Gemini API Key Section */}
+            <div className="rounded-xl border border-[#DFD5C5] bg-[#F5EFE6]/80">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsKeySectionOpen((prev) => !prev);
+                  setKeySavedFeedback(null);
+                }}
+                aria-expanded={isKeySectionOpen}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs text-[#2B2520] hover:bg-[#EFE8DC]/70 rounded-xl transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold truncate">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span className="truncate">🔑 Configurar Chave API do Gemini (Opcional)</span>
+                </span>
+                <span className="inline-flex items-center gap-2 shrink-0 text-[11px] font-medium">
+                  <span className={hasActiveApiKey ? 'text-emerald-700' : 'text-amber-700'}>
+                    {hasActiveApiKey ? '✅ Chave ativa' : '⚠️ Sem chave configurada'}
+                  </span>
+                  {isKeySectionOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#6C6054]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#6C6054]" />
+                  )}
+                </span>
+              </button>
+
+              {isKeySectionOpen && (
+                <div className="px-3 pb-3 pt-1.5 border-t border-[#E5DDD0] space-y-2">
+                  <p className="text-[11px] text-[#5C5044] leading-relaxed">
+                    Salve sua chave do Google Gemini localmente neste navegador para criar visuais com IA e conversar com o pet mesmo fora do AI Studio (ex: Vercel). Sem chave, o modo visual local funciona normalmente sem gastar ⚡.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <input
+                        type={showApiKeyText ? 'text' : 'password'}
+                        value={apiKeyInput}
+                        onChange={(e) => {
+                          setApiKeyInput(e.target.value);
+                          setKeySavedFeedback(null);
+                        }}
+                        placeholder="Cole sua chave Gemini (AIza...)"
+                        aria-label="Chave API do Gemini"
+                        className="w-full bg-white border border-[#DFD5C5] rounded-lg pl-3 pr-9 py-1.5 text-xs text-[#2B2520] focus:outline-none focus:border-amber-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKeyText((prev) => !prev)}
+                        aria-label={showApiKeyText ? 'Ocultar chave' : 'Mostrar chave'}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6C6054] hover:text-[#2B2520] p-0.5 cursor-pointer"
+                      >
+                        {showApiKeyText ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveApiKey}
+                      className="px-3 py-1.5 rounded-lg bg-[#2B2520] text-[#FAF7F2] text-xs font-semibold hover:bg-[#3E352D] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Salvar Chave
+                    </button>
+                    {savedLocalKey && (
+                      <button
+                        type="button"
+                        onClick={handleClearApiKey}
+                        title="Remover chave salva"
+                        aria-label="Remover chave salva"
+                        className="p-1.5 rounded-lg border border-[#DFD5C5] bg-white text-[#6C6054] hover:text-rose-700 hover:border-rose-200 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {keySavedFeedback && (
+                    <p className="text-[11px] text-emerald-700 font-medium">{keySavedFeedback}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {noticeMsg && (
+              <p
+                role="status"
+                className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed"
+              >
+                {noticeMsg}
+              </p>
+            )}
+
             {errorMsg && (
-              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+              <p
+                role="alert"
+                className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 leading-relaxed"
+              >
                 {errorMsg}
               </p>
             )}
@@ -367,7 +557,7 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handleGenerate()}
-                disabled={isGenerating || !description.trim() || !hasEnoughBattery}
+                disabled={isGenerating || !description.trim() || (hasActiveApiKey && !hasEnoughBattery)}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 {isGenerating ? (
@@ -379,7 +569,11 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
                   <>
                     <Sparkles className="w-4 h-4" />
                     <span>
-                      {hasGeneratedOnce ? 'Gerar outro visual' : 'Gerar Visual'} (2 ⚡)
+                      {hasActiveApiKey
+                        ? `${hasGeneratedOnce ? 'Gerar outro visual' : 'Gerar Visual'} (2 ⚡)`
+                        : hasGeneratedOnce
+                          ? 'Gerar outro visual (Local)'
+                          : 'Gerar Visual (Local · Grátis)'}
                     </span>
                   </>
                 )}
@@ -405,4 +599,3 @@ export const CompanionCreatorModal: React.FC<CompanionCreatorModalProps> = ({
     </div>
   );
 };
-

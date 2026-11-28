@@ -43,16 +43,35 @@ const BODY_SHAPES = ["round", "boxy_robot", "ghost_tail", "chubby"] as const;
 const EAR_TYPES = ["cat", "bat_pointed", "bear_round", "antennas", "horns", "none"] as const;
 const BACK_FEATURES = ["bat_wings", "angel_wings", "tail", "jetpack", "none"] as const;
 const FACE_FEATURES = ["cute_eyes", "robot_visor", "fangs", "beak"] as const;
-const ACCESSORY_STYLES = ["scarf", "crown", "bow", "glasses", "none"] as const;
+const ACCESSORY_STYLES = [
+  "scarf",
+  "crown",
+  "bow",
+  "glasses",
+  "cap",
+  "sunglasses",
+  "headphones",
+  "none",
+] as const;
 
 let cachedAi: GoogleGenAI | null = null;
+let cachedKey: string | null = null;
 
-function getAiClient(): GoogleGenAI | null {
+function getServerEnvApiKey(): string | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     return null;
   }
-  if (!cachedAi) {
+  return apiKey;
+}
+
+function getAiClient(apiKeyOverride?: string): GoogleGenAI | null {
+  const custom = apiKeyOverride?.trim();
+  const apiKey = custom && custom !== "MY_GEMINI_API_KEY" ? custom : getServerEnvApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  if (!cachedAi || cachedKey !== apiKey) {
     cachedAi = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -61,6 +80,7 @@ function getAiClient(): GoogleGenAI | null {
         },
       },
     });
+    cachedKey = apiKey;
   }
   return cachedAi;
 }
@@ -284,6 +304,7 @@ type ServerGeminiResult =
 async function generateWithGemini(
   prompt: string,
   options?: {
+    apiKeyOverride?: string;
     systemInstruction?: string;
     responseMimeType?: string;
     responseSchema?: Record<string, unknown>;
@@ -291,13 +312,13 @@ async function generateWithGemini(
     imageMimeType?: string;
   }
 ): Promise<ServerGeminiResult> {
-  const ai = getAiClient();
+  const ai = getAiClient(options?.apiKeyOverride);
   if (!ai) {
     return {
       ok: false,
       status: 500,
       code: "NO_API_KEY",
-      error: "Chave GEMINI_API_KEY não configurada no servidor (Settings > Secrets).",
+      error: "Chave GEMINI_API_KEY não configurada no servidor ou localmente.",
     };
   }
 
@@ -422,6 +443,13 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: "4mb" }));
 
+  app.get("/api/pet/status", (_req: Request, res: Response) => {
+    return res.json({
+      ok: true,
+      hasServerKey: Boolean(getServerEnvApiKey()),
+    });
+  });
+
   // Generic direct proxy endpoint (preserving callGeminiDirect contract)
   app.post("/api/pet/raw", async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -437,6 +465,7 @@ async function startServer(): Promise<void> {
       typeof body.responseMimeType === "string" ? body.responseMimeType : undefined;
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       imageBase64,
       imageMimeType: typeof body.imageMimeType === "string" ? body.imageMimeType : "image/png",
       responseMimeType,
@@ -477,12 +506,13 @@ async function startServer(): Promise<void> {
       `- backFeature: "bat_wings" | "angel_wings" | "tail" | "jetpack" | "none"`,
       `- faceFeature: "cute_eyes" | "robot_visor" | "fangs" | "beak"`,
       `- primaryColor, secondaryColor, eyeColor, accentColor em formato hex #RRGGBB`,
-      `- accessory: "scarf" | "crown" | "bow" | "glasses" | "none"`,
+      `- accessory: "scarf" | "crown" | "bow" | "glasses" | "cap" | "sunglasses" | "headphones" | "none"`,
       `- tagline: frase curta de apresentação em primeira pessoa (pt-BR) respeitando o gênero e temperamento inicial escolhidos`,
       `- traits: valores inteiros de 5 a 45 para curioso, nerd, filosofo, artistico, carinhoso, trabalhador, preguicoso`,
     ].join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -617,6 +647,7 @@ async function startServer(): Promise<void> {
       .join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -705,6 +736,7 @@ async function startServer(): Promise<void> {
     ].join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       imageBase64,
       imageMimeType: "image/png",
       responseMimeType: "application/json",
@@ -790,6 +822,7 @@ async function startServer(): Promise<void> {
       .join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -889,6 +922,7 @@ async function startServer(): Promise<void> {
       .join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
@@ -994,6 +1028,7 @@ async function startServer(): Promise<void> {
       .join("\n\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       systemInstruction:
         "Responda como o virtual pet mantendo concordância estrita de gênero e estágio evolutivo da personalidade em no máximo 2 ou 3 frases curtas em pt-BR, terminando com [[affinityDelta|traitKey|traitDelta]].",
     });
@@ -1070,6 +1105,7 @@ async function startServer(): Promise<void> {
       .join("\n");
 
     const aiRes = await generateWithGemini(prompt, {
+      apiKeyOverride: req.header("x-gemini-api-key") ?? undefined,
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
